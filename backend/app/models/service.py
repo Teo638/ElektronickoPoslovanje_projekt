@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float
+from sqlalchemy import Column, Integer, String, Float, Boolean
 from app.core.database import Base
 
 class Service(Base):
@@ -7,4 +7,5 @@ class Service(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, index=True) 
     duration_minutes = Column(Integer) 
-    price = Column(Float) 
+    price = Column(Float)
+    is_active = Column(Boolean, default=True)

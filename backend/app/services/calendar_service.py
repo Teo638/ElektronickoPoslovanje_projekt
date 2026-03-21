@@ -26,10 +26,11 @@ def get_calendar_service():
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
-            raise Exception("Problem s tokenom. ")
+            raise Exception("Problem s tokenom. Pokreni setup_calendar.py ponovno.")
     return build('calendar', 'v3', credentials=creds)
 
 def is_within_working_hours(start_time: datetime.datetime, end_time: datetime.datetime):
+    """Provjerava je li termin unutar radnog vremena."""
     day_of_week = start_time.weekday()
     hours = WORKING_HOURS.get(day_of_week)
     
@@ -37,13 +38,17 @@ def is_within_working_hours(start_time: datetime.datetime, end_time: datetime.da
         return False, "Nedjeljom ne radimo."
     
     open_hour, close_hour = hours
+    
+    
     start_minutes = start_time.hour * 60 + start_time.minute
     end_minutes = end_time.hour * 60 + end_time.minute
+    
     open_minutes = open_hour * 60
     close_minutes = close_hour * 60
     
     if start_minutes < open_minutes:
         return False, f"Salon se otvara tek u {open_hour}:00."
+        
     if end_minutes > close_minutes:
         return False, f"Salon se zatvara u {close_hour}:00."
         
@@ -95,8 +100,8 @@ def delete_calendar_event(event_id: str):
         print(f"Greška kod brisanja s Googlea: {e}")
         return False
 
-def get_free_slots_for_day(date_obj: datetime.datetime):
-
+def get_free_slots_for_day(date_obj: datetime.datetime, duration_minutes: int = 30):
+    
     service = get_calendar_service()
     
     
@@ -118,7 +123,6 @@ def get_free_slots_for_day(date_obj: datetime.datetime):
     else:
         time_min = day_start.isoformat() + 'Z'
         time_max = day_end.isoformat() + 'Z'
- 
     
     events_result = service.events().list(
         calendarId='primary', timeMin=time_min, timeMax=time_max, singleEvents=True, orderBy='startTime'
@@ -127,15 +131,25 @@ def get_free_slots_for_day(date_obj: datetime.datetime):
     
     free_slots = []
     
-   
-    for hour in range(open_h, close_h):
+    
+    current_slot = day_start.replace(hour=open_h, minute=0)
+    
+    closing_time = day_start.replace(hour=close_h, minute=0)
+    
+    
+    step_minutes = 30 
+    
+    while current_slot < closing_time:
         
-        slot_start = day_start.replace(hour=hour, minute=0)
-        slot_end = slot_start + timedelta(hours=1)
+        slot_end = current_slot + timedelta(minutes=duration_minutes)
+        
+ 
+        if slot_end > closing_time:
+            break
+
         
         is_clash = False
         for event in busy_events:
-            
             start_str = event['start'].get('dateTime', event['start'].get('date'))
             end_str = event['end'].get('dateTime', event['end'].get('date'))
             
@@ -143,19 +157,22 @@ def get_free_slots_for_day(date_obj: datetime.datetime):
             ev_end = dateutil.parser.parse(end_str)
             
             
-            if slot_start.tzinfo is None and ev_start.tzinfo is not None:
-                slot_start = slot_start.replace(tzinfo=ev_start.tzinfo)
+            if current_slot.tzinfo is None and ev_start.tzinfo is not None:
+                current_slot = current_slot.replace(tzinfo=ev_start.tzinfo)
                 slot_end = slot_end.replace(tzinfo=ev_start.tzinfo)
-            elif slot_start.tzinfo is not None and ev_start.tzinfo is None:
-                ev_start = ev_start.replace(tzinfo=slot_start.tzinfo)
-                ev_end = ev_end.replace(tzinfo=slot_start.tzinfo)
+            elif current_slot.tzinfo is not None and ev_start.tzinfo is None:
+                ev_start = ev_start.replace(tzinfo=current_slot.tzinfo)
+                ev_end = ev_end.replace(tzinfo=current_slot.tzinfo)
 
             
-            if slot_start < ev_end and slot_end > ev_start:
+            if current_slot < ev_end and slot_end > ev_start:
                 is_clash = True
                 break
         
         if not is_clash:
-            free_slots.append(slot_start.strftime("%H:%M"))
+            free_slots.append(current_slot.strftime("%H:%M"))
+        
+        
+        current_slot += timedelta(minutes=step_minutes)
             
     return free_slots

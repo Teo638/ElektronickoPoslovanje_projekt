@@ -25,15 +25,24 @@ class ServiceSchema(BaseModel):
 
 @router.get("/services_list")
 def get_services_list(db: Session = Depends(get_db)):
+    """Vraća listu aktivnih usluga."""
+    services = db.query(Service).filter(Service.is_active == True).order_by(Service.id.asc()).all()
+    return services
+
+@router.get("/services_all")
+def get_all_services(db: Session = Depends(get_db)):
+    """Vraća sve usluge (za admina)."""
     services = db.query(Service).order_by(Service.id.asc()).all()
     return services
 
 @router.post("/services")
 def create_service(service: ServiceSchema, db: Session = Depends(get_db)):
+    """Dodavanje nove usluge."""
     new_service = Service(
         name=service.name,
         duration_minutes=service.duration_minutes,
-        price=service.price
+        price=service.price,
+        is_active=True
     )
     db.add(new_service)
     db.commit()
@@ -42,6 +51,7 @@ def create_service(service: ServiceSchema, db: Session = Depends(get_db)):
 
 @router.put("/services/{service_id}")
 def update_service(service_id: int, service: ServiceSchema, db: Session = Depends(get_db)):
+    """Ažuriranje usluge."""
     db_service = db.query(Service).filter(Service.id == service_id).first()
     if not db_service:
         raise HTTPException(status_code=404, detail="Usluga nije pronađena")
@@ -53,23 +63,33 @@ def update_service(service_id: int, service: ServiceSchema, db: Session = Depend
     db.commit()
     return {"message": "Usluga ažurirana"}
 
+@router.patch("/services/{service_id}/toggle")
+def toggle_service(service_id: int, db: Session = Depends(get_db)):
+    """Aktivacija / Deaktivacija usluge."""
+    db_service = db.query(Service).filter(Service.id == service_id).first()
+    if not db_service:
+        raise HTTPException(status_code=404, detail="Usluga nije pronađena")
+    
+    db_service.is_active = not db_service.is_active
+    db.commit()
+    return {"message": "Status usluge promijenjen"}
+
 @router.delete("/services/{service_id}")
 def delete_service(service_id: int, db: Session = Depends(get_db)):
+    """Brisanje usluge (postavlja service_id na NULL u starim terminima)."""
     db_service = db.query(Service).filter(Service.id == service_id).first()
     if not db_service:
         raise HTTPException(status_code=404, detail="Usluga nije pronađena")
     
     linked_appointments = db.query(Appointment).filter(Appointment.service_id == service_id).all()
-    
     for app in linked_appointments:
         app.service_id = None
         
     db.delete(db_service)
     db.commit()
-    
-    return {"message": "Usluga obrisana, a povezani termini su ažurirani."}
+    return {"message": "Usluga obrisana"}
 
-
+# -------------------------------------------------------
 
 def process_chat_logic(message: str, user_email: str, user_name: str, db: Session):
     print(f"Procesiram poruku: {message} | Ime: {user_name} | Email: {user_email}")
@@ -77,7 +97,50 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
     ai_data = parse_user_message(message)
     intent = ai_data.get("intent")
     
-    if intent == "book_appointment":
+    
+    if intent == "check_availability":
+        date_text = ai_data.get("date")
+        service_name = ai_data.get("service")
+
+        if not date_text:
+            return "Za koji datum želite provjeriti slobodne termine? (npr. 'slobodni termini sutra')"
+
+        try:
+            settings = {'TIMEZONE': 'Europe/Zagreb', 'RETURN_AS_TIMEZONE_AWARE': True, 'PREFER_DATES_FROM': 'future'}
+            parsed_date = dateparser.parse(date_text, languages=['hr'], settings=settings)
+            
+            if not parsed_date:
+                return f"Nisam uspio razumjeti datum '{date_text}'."
+
+            duration = 30
+            if service_name:
+                 db_service = db.query(Service).filter(Service.name == service_name, Service.is_active == True).first()
+                 if not db_service:
+                    s_lower = service_name.lower()
+                    if "šišanje" in s_lower:
+                        if "muško" in s_lower: db_service = db.query(Service).filter(Service.name == "Muško šišanje", Service.is_active == True).first()
+                        elif "žensko" in s_lower: db_service = db.query(Service).filter(Service.name == "Žensko šišanje", Service.is_active == True).first()
+                        else: db_service = db.query(Service).filter(Service.name == "Šišanje", Service.is_active == True).first()
+                    elif "brijanje" in s_lower: db_service = db.query(Service).filter(Service.name == "Brijanje", Service.is_active == True).first()
+                    elif "bojanje" in s_lower or "pramen" in s_lower: db_service = db.query(Service).filter(Service.name == "Bojanje", Service.is_active == True).first()
+                 
+                 if db_service:
+                     duration = db_service.duration_minutes
+            
+            free_slots = get_free_slots_for_day(parsed_date, duration)
+            
+            date_fmt = parsed_date.strftime('%d.%m.')
+            if free_slots:
+                return f"Slobodni termini za {date_fmt} su: {', '.join(free_slots)}."
+            else:
+                return f"Nažalost, za {date_fmt} nemamo slobodnih termina."
+
+        except Exception as e:
+            print(f"Greška kod provjere termina: {e}")
+            return "Dogodila se greška prilikom provjere rasporeda."
+   
+
+    elif intent == "book_appointment":
         raw_service_name = ai_data.get("service")
         date_text = ai_data.get("date")
         time_text = ai_data.get("time")
@@ -86,30 +149,31 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
             return "Koju uslugu želite i kada? (npr. 'Šišanje sutra u 16h')"
 
         
-        db_service = db.query(Service).filter(Service.name == raw_service_name).first()
-        
+        db_service = db.query(Service).filter(Service.name == raw_service_name, Service.is_active == True).first()
         
         if not db_service and raw_service_name:
             s_lower = raw_service_name.lower()
-            if "bojanje" in s_lower or "pramen" in s_lower or "farbanje" in s_lower:
-                 db_service = db.query(Service).filter(Service.name == "Bojanje").first()
-                 if not db_service: 
-                     db_service = db.query(Service).filter(Service.name == "Pramenovi").first()
-            
-            elif "šišanje" in s_lower:
-                 db_service = db.query(Service).filter(Service.name == "Šišanje").first()
-            
-            elif "feniranje" in s_lower:
-                 db_service = db.query(Service).filter(Service.name == "Feniranje").first()
-        
+            if "šišanje" in s_lower: 
+                 if "muško" in s_lower:
+                     db_service = db.query(Service).filter(Service.name == "Muško šišanje", Service.is_active == True).first()
+                 elif "žensko" in s_lower:
+                     db_service = db.query(Service).filter(Service.name == "Žensko šišanje", Service.is_active == True).first()
+                 else:
+                     db_service = db.query(Service).filter(Service.name == "Šišanje", Service.is_active == True).first()
+            elif "brijanje" in s_lower:
+                 db_service = db.query(Service).filter(Service.name == "Brijanje", Service.is_active == True).first()
+            elif "bojanje" in s_lower or "pramen" in s_lower or "farbanje" in s_lower:
+                 db_service = db.query(Service).filter(Service.name == "Bojanje", Service.is_active == True).first()
+                 if not db_service:
+                     db_service = db.query(Service).filter(Service.name == "Pramenovi", Service.is_active == True).first()
         
         if not db_service:
-            all_services = db.query(Service).all()
+            all_services = db.query(Service).filter(Service.is_active == True).all()
             if all_services:
                 service_names = ", ".join([s.name for s in all_services])
-                return f"Žao mi je, uslugu '{raw_service_name}' ne prepoznajem. U ponudi imamo: {service_names}."
+                return f"Žao mi je, uslugu '{raw_service_name}' ne prepoznajem. Nudimo: {service_names}."
             else:
-                return f"Žao mi je, trenutno nemamo definiranih usluga u cjeniku."
+                return f"Žao mi je, trenutno nemamo definiranih usluga."
         
         official_service_name = db_service.name
         service_id = db_service.id
@@ -117,12 +181,13 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
         
 
         try:
-            clean_time_raw = time_text.lower().replace("sati", "").replace("h", "").replace("sat", "").strip()
-            if clean_time_raw.isdigit():
-                clean_time = f"{clean_time_raw}:00"
+           
+            temp_time = time_text.lower().replace("sati", "").replace("h", "").replace("sat", "").strip()
+            if temp_time.isdigit():
+                clean_time = f"{temp_time}:00"
             else:
-                clean_time = clean_time_raw
-
+                clean_time = temp_time 
+            
             full_time_string = f"{date_text} {clean_time}"
             
             settings = {'TIMEZONE': 'Europe/Zagreb', 'RETURN_AS_TIMEZONE_AWARE': True, 'PREFER_DATES_FROM': 'future'}
@@ -141,6 +206,21 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
             if not is_open:
                 return f"Nažalost, tada ne radimo. {reason} (Radno vrijeme: Pon-Sub 09-17h)"
 
+
+            
+            
+            free_slots_list = get_free_slots_for_day(parsed_date, duration)
+            
+            requested_time_str = parsed_date.strftime("%H:%M")
+            
+            if requested_time_str not in free_slots_list:
+                 msg = f"Žao mi je, termin u {requested_time_str} nije dostupan ili se ne uklapa u raspored."
+                 if free_slots_list:
+                     msg += f" Slobodni termini za taj dan su: {', '.join(free_slots_list)}."
+                 else:
+                     msg += " Taj dan smo nažalost popunjeni."
+                 return msg
+            
             is_free = check_availability(parsed_date, end_time)
             
             if is_free:
@@ -190,16 +270,8 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
                 
                 return msg
             else:
-                msg = f"Žao mi je, termin u {parsed_date.strftime('%H:%M')} je već zauzet."
-                try:
-                    free_slots = get_free_slots_for_day(parsed_date)
-                    if free_slots:
-                        msg += f" Slobodni termini za taj dan su: {', '.join(free_slots)}."
-                    else:
-                        msg += " Nažalost, taj dan smo potpuno popunjeni."
-                except Exception as e:
-                    print(f"Greška kod prijedloga termina: {e}")
-                return msg
+                
+                return f"Žao mi je, termin u {parsed_date.strftime('%H:%M')} je već zauzet."
 
         except Exception as e:
             print(f"GREŠKA LOGIKE: {e}")
@@ -207,9 +279,9 @@ def process_chat_logic(message: str, user_email: str, user_name: str, db: Sessio
             return "Dogodila se tehnička greška."
 
     elif intent == "inquiry":
-        services = db.query(Service).all()
+        services = db.query(Service).filter(Service.is_active == True).all()
         if not services:
-            return "Trenutno nemamo definiran cjenik usluga."
+            return "Trenutno nemamo aktivnih usluga u cjeniku."
         price_list = ", ".join([f"{s.name} ({s.price} KM)" for s in services])
         return f"Cijene naših usluga: {price_list}. Želite li rezervirati termin?"
 
@@ -286,8 +358,13 @@ async def websocket_endpoint(websocket: WebSocket):
         db.close()
 
 @router.get("/appointments")
-def get_all_appointments(db: Session = Depends(get_db)):
-    appointments = db.query(Appointment).options(joinedload(Appointment.service)).order_by(Appointment.start_time.desc()).all()
+def get_all_appointments(show_history: bool = False, db: Session = Depends(get_db)):
+    query = db.query(Appointment).options(joinedload(Appointment.service))
+    now = datetime.now()
+    if show_history:
+        appointments = query.order_by(Appointment.start_time.desc()).all()
+    else:
+        appointments = query.filter(Appointment.start_time >= now).order_by(Appointment.start_time.asc()).all()
     return appointments
 
 @router.delete("/appointments/{appointment_id}")

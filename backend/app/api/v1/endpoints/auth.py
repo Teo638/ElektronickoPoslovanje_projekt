@@ -49,4 +49,4 @@ def google_login(data: TokenSchema, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Neispravan Google token")
     except Exception as e:
         print(f"Greška pri loginu: {e}")
-        raise HTTPException(status_code=500, detail="Greška na serveru prilikom provjere.")
+        raise HTTPException(status_code=500, detail="Nemate administratorske ovlasti.")
